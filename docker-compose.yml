@@ -78,7 +78,7 @@ services:
       --driver-memory 2g
       --conf spark.jars.ivy=/tmp/ivy
       --packages org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.3
-      /opt/shoppulse/speed/stream_kpis.py
+      /opt/shoppulse/speed/stream_job.py
 
 volumes:
   grafana_data:
