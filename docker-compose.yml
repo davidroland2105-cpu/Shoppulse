@@ -57,10 +57,13 @@ services:
   # Spark Structured Streaming job. NOT started by "docker compose up -d".
   # Run it on demand:  docker compose run --rm spark-stream
   spark-stream:
-    image: apache/spark:3.5.3-python3
+    build: ./speed                     # speed/Dockerfile = Spark + redis client
+    image: shoppulse-spark:3.5.3
     container_name: spark-stream
     profiles: ["stream"]
     user: root
+    environment:
+      TZ: UTC
     depends_on:
       - kafka
       - redis
@@ -75,7 +78,7 @@ services:
       --driver-memory 2g
       --conf spark.jars.ivy=/tmp/ivy
       --packages org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.3
-      /opt/shoppulse/speed/stream_console.py
+      /opt/shoppulse/speed/stream_kpis.py
 
 volumes:
   grafana_data:
