@@ -20,6 +20,7 @@ Runs inside the spark-stream container:
 import os
 
 import redis
+from alerts import check_alerts, load_baseline
 from pyspark.sql import SparkSession
 from pyspark.sql import functions as F
 from pyspark.sql.types import (DoubleType, LongType, StringType, StructField,
@@ -31,10 +32,15 @@ REDIS_HOST = "redis"
 REDIS_PORT = 6379
 KEY_TTL_SECONDS = 24 * 3600
 WINDOW_TTL_SECONDS = 2 * 3600
+TS_RETENTION_MS = 24 * 3600 * 1000   # keep the Grafana time series for 24 h
 TREND_MINUTES = 10                   # length of the trending window
 TOP_N = 10
 # "earliest" = also read what is already in the topic; use "latest" for a live demo
 STARTING_OFFSETS = os.environ.get("STARTING_OFFSETS", "earliest")
+# Hourly baseline for the alerts (MOCK for now; replace with Andreea's table)
+BASELINE_FILE = os.environ.get("BASELINE_FILE", "/opt/shoppulse/speed/baseline_mock.csv")
+ALERT_SIGMA = float(os.environ.get("ALERT_SIGMA", "3"))
+BASELINE = load_baseline(BASELINE_FILE)
 
 SCHEMA = StructType([
     StructField("event_time", StringType()),
@@ -87,10 +93,13 @@ kpis = (events
                   .otherwise(0.0)).alias("revenue_usd"),
             F.count(F.when(F.col("event_type") == "purchase", 1)).alias("orders"),
             F.count(F.when(F.col("event_type") == "view", 1)).alias("views"),
-            F.count(F.when(F.col("event_type") == "cart", 1)).alias("carts"))
+            F.count(F.when(F.col("event_type") == "cart", 1)).alias("carts"),
+            # real clock time at which the first event of this minute was replayed
+            F.min(F.col("replay_time").cast("timestamp")).alias("wall"))
         .select(F.col("window.start").cast("long").alias("minute_ts"),
                 F.date_format("window.start", "yyyy-MM-dd HH:mm").alias("minute"),
-                "revenue_usd", "orders", "views", "carts"))
+                "revenue_usd", "orders", "views", "carts",
+                (F.col("wall").cast("double") * 1000).cast("long").alias("wall_ms")))
 
 
 def write_kpis(batch_df, batch_id):
@@ -116,9 +125,34 @@ def write_kpis(batch_df, batch_id):
         latest = max(latest, ts)
     pipe.execute()
 
+    # Time series for Grafana (RedisTimeSeries). The timestamp is the real clock
+    # time of the replay, so the dashboard moves live ("last 15 minutes").
+    # Separate pipeline: if the module is missing, the KPIs above are still saved.
+    ts_pipe = r.pipeline(transaction=False)
+    for row in rows:
+        if row["wall_ms"] is None:
+            continue
+        wall = int(row["wall_ms"])
+        for name, value in (("revenue", round(float(row["revenue_usd"] or 0.0), 2)),
+                            ("orders", int(row["orders"])),
+                            ("views", int(row["views"])),
+                            ("carts", int(row["carts"]))):
+            ts_pipe.execute_command("TS.ADD", f"ts:{name}", wall, value,
+                                    "RETENTION", TS_RETENTION_MS,
+                                    "ON_DUPLICATE", "LAST")
+    try:
+        ts_pipe.execute()
+    except redis.ResponseError as e:
+        print(f"[warning] RedisTimeSeries write failed: {e}", flush=True)
+
     current = r.get("kpi:latest_minute")
-    if current is None or latest > int(current):
-        r.set("kpi:latest_minute", latest)
+    newest = latest if current is None else max(latest, int(current))
+    r.set("kpi:latest_minute", newest)
+
+    # Alerts: evaluate the minutes that are now complete
+    for alert in check_alerts(r, newest, BASELINE, ALERT_SIGMA):
+        print(f"[ALERT] {alert}", flush=True)
+
     print(f"[kpi batch {batch_id}] {len(rows)} minute window(s) -> Redis", flush=True)
 
 

@@ -31,7 +31,7 @@ services:
     restart: unless-stopped
 
   redis:
-    image: redis:7
+    image: redis/redis-stack-server:latest   # Redis + RedisTimeSeries (pin a version later)
     container_name: redis
     ports:
       - "6379:6379"
@@ -49,6 +49,7 @@ services:
       GF_INSTALL_PLUGINS: redis-datasource
     volumes:
       - grafana_data:/var/lib/grafana
+      - ./grafana/provisioning:/etc/grafana/provisioning
     mem_limit: 512m
     depends_on:
       - redis
