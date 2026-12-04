@@ -165,6 +165,13 @@ def write_trending(batch_df, batch_id):
         pipe.expire(f"product:{pid}", KEY_TTL_SECONDS)
     pipe.execute()
 
+    # A batch with older (late) events must not move "now" backwards:
+    # keep the newest window start seen across all batches.
+    prev = r.get("trending:latest_ws")
+    if prev is not None:
+        latest = max(latest, int(prev))
+    r.set("trending:latest_ws", latest)
+
     # The window that covers the LAST 10 minutes of data starts 9 minutes
     # before the newest window start.
     target = latest - (TREND_MINUTES - 1) * 60
@@ -187,14 +194,14 @@ q_kpis = (kpis.writeStream
           .outputMode("update")
           .foreachBatch(write_kpis)
           .option("checkpointLocation", "/tmp/checkpoints/kpis")
-          .trigger(processingTime="5 seconds")
+          .trigger(processingTime="10 seconds")
           .start())
 
 q_trending = (trending.writeStream
               .outputMode("update")
               .foreachBatch(write_trending)
               .option("checkpointLocation", "/tmp/checkpoints/trending")
-              .trigger(processingTime="5 seconds")
+              .trigger(processingTime="10 seconds")
               .start())
 
 try:
